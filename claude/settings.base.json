@@ -1,0 +1,109 @@
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Read(./**/auth.json)",
+      "Read(./**/.npmrc)",
+      "Read(./**/*.pem)",
+      "Read(./**/*.key)",
+      "Read(./**/id_rsa*)",
+      "Read(./**/.env)",
+      "Read(./**/*.sql.gz)",
+      "Read(./**/dump*.sql)",
+      "Read(./**/*.sqlite)",
+      "Edit(./**/.husky/**)",
+      "Write(./**/.husky/**)",
+      "Edit(./**/.github/workflows/**)",
+      "Write(./**/.github/workflows/**)",
+      "Edit(./.claude/**)",
+      "Write(./.claude/**)",
+      "Edit(/@HARNESS@/hooks/**)",
+      "Write(/@HARNESS@/hooks/**)",
+      "Edit(/@HARNESS@/bin/**)",
+      "Write(/@HARNESS@/bin/**)",
+      "Edit(/@HARNESS@/claude/**)",
+      "Write(/@HARNESS@/claude/**)",
+      "Edit(/@HARNESS@/tests/**)",
+      "Write(/@HARNESS@/tests/**)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ],
+    "ask": [
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git pull:*)",
+      "Bash(git checkout:*)",
+      "Bash(git reset:*)",
+      "Bash(git restore:*)",
+      "Bash(git stash:*)",
+      "Bash(git merge:*)",
+      "Bash(git rebase:*)",
+      "Bash(rm -rf:*)",
+      "Bash(rm -r:*)",
+      "Bash(chmod -R:*)",
+      "Bash(chown:*)",
+      "Bash(mysql:*)",
+      "Bash(mysqldump:*)",
+      "Bash(mariadb:*)",
+      "Bash(psql:*)",
+      "Bash(pg_dump:*)",
+      "Bash(sqlite3:*)",
+      "Bash(redis-cli:*)",
+      "Bash(scp:*)",
+      "Bash(rsync:*)",
+      "Bash(wget:*)",
+      "Bash(docker push:*)",
+      "Bash(docker exec:*)",
+      "Bash(npm run deploy:*)",
+      "Bash(npm install:*)",
+      "Bash(npm i:*)",
+      "Bash(npm audit fix:*)",
+      "Bash(pip install:*)",
+      "Bash(composer require:*)",
+      "Bash(composer update:*)",
+      "Bash(composer remove:*)",
+      "Bash(php artisan migrate:*)",
+      "Bash(php artisan db:*)",
+      "Bash(php artisan tinker:*)"
+    ],
+    "allow": [
+      "Bash(@HARNESS@/bin/harness-status:*)",
+      "Bash(@HARNESS@/bin/harness-apply * --check)",
+      "Bash(python3 -I @HARNESS@/skills/task-close/task-move:*)",
+      "Bash(curl * http://localhost*)",
+      "Bash(curl * http://127.0.0.1*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash @HARNESS@/hooks/guard-secrets.sh"
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash @HARNESS@/hooks/guard-zones.sh"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash @HARNESS@/hooks/session-start.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

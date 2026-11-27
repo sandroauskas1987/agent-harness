@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# harness-apply — собирает из каталога обвязки файлы для всех агентов (Claude Code, Codex, Copilot, KODA),
+# см. doc/AGENTS-MATRIX.md.
+#   проект: .claude/settings.json  ← claude/settings.base.json ⊕ .claude/settings.project.json   (Claude, хуки Copilot)
+#           AGENTS.md              ← AGENTS.common.md + RULES.md + PROTOCOL.md                  (Codex, Copilot, KODA; Claude — @AGENTS.md)
+#           .claude/CLAUDE.harness.md ← CLAUDE.common.md                                        (только Claude)
+#           .github/instructions/project.instructions.md ← .kodarules                          (Copilot; KODA читает .kodarules сам)
+#           .kodaignore            ← deny-правила Read(...) из settings.json                    (KODA)
+#   машина: ~/.claude/skills/<имя> → ссылки на skills/ обвязки                                 (Claude, Copilot)
+#           ~/.agents/skills/<имя> ← копии скиллов, кроме prod-* и ssh-*                        (агенты, которые не видят симлинки)
+# Запуск: bin/harness-apply <проект> [--init | --check | --dry-run]
+#         bin/harness-apply --global [--check | --dry-run]
+#   --init    — подключить новый проект: недостающие файлы из templates/ (существующие не трогает), затем сборка
+#   --check   — ничего не пишет; печатает устаревшие артефакты, код 1, если такие есть (для harness-status)
+#   --dry-run — ничего не пишет; печатает diff
+# В текстах обвязки @HARNESS@ заменяется на абсолютный путь к каталогу обвязки.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/.." && pwd)"
+target="${1:?Укажи каталог проекта или --global}"
+mode="${2:-}"
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+stale=()
+GEN='СГЕНЕРИРОВАН bin/harness-apply — руками не править'
+
+# subst <файл> — подставить путь обвязки вместо @HARNESS@
+subst() { local t; t="$(cat "$1")"; printf '%s\n' "${t//@HARNESS@/$here}"; }
+
+# put <относительный путь> <файл с новым содержимым> — сравнить с проектом и записать по режиму
+put() {
+    local rel="$1" new="$2" dst="$proj/$1"
+    if [ -f "$dst" ] && cmp -s "$new" "$dst"; then return 0; fi
+    case "$mode" in
+        --check) stale+=("$rel") ;;
+        --dry-run) echo "=== $rel"; diff "$dst" "$new" 2>/dev/null || [ -f "$dst" ] || cat "$new" ;;
+        *) mkdir -p "$(dirname "$dst")"; [ -f "$dst" ] && cp "$dst" "$dst.prev"; cp "$new" "$dst"; echo "Записан $rel" ;;
+    esac
+}
+
+# ---------- машина: скиллы для всех агентов ----------
+sync_skills() {
+    local link_root="$HOME/.claude/skills" dst_root="$HOME/.agents/skills" man name src n_stale=0 s
+    man="$dst_root/.harness-manifest"
+    # 1. ссылки ~/.claude/skills/<имя> → skills/<имя> обвязки (чужие скиллы с тем же именем не трогаем)
+    for s in "$here"/skills/*/; do
+        name="$(basename "$s")"; s="${s%/}"
+        [ -f "$s/SKILL.md" ] || continue
+        [ -e "$link_root/$name" ] || [ -L "$link_root/$name" ] && continue
+        ((++n_stale))
+        case "$mode" in
+            --check) ;;
+            --dry-run) echo "=== ~/.claude/skills/$name → $s" ;;
+            *) mkdir -p "$link_root"; ln -s "$s" "$link_root/$name"; echo "Скилл $name → ~/.claude/skills (ссылка)" ;;
+        esac
+    done
+    # 2. копии в ~/.agents/skills: все скиллы из ~/.claude/skills с SKILL.md
+    declare -A want=()
+    for e in "$link_root"/*; do
+        [ -e "$e" ] || continue
+        name="$(basename "$e")"; src="$(readlink -f "$e")"
+        [ -f "$src/SKILL.md" ] || continue
+        # прод и чужие машины — только агентам с хуком зон (Claude, Copilot); у агентов без хуков — нет
+        case "$name" in prod-*|ssh-*) continue ;; esac
+        want[$name]="$src"
+    done
+    for name in "${!want[@]}"; do
+        src="${want[$name]}"
+        if [ -d "$dst_root/$name" ] && diff -rq "$src" "$dst_root/$name" >/dev/null 2>&1; then continue; fi
+        ((++n_stale))
+        case "$mode" in
+            --check) ;;
+            --dry-run) echo "=== ~/.agents/skills/$name ← $src" ;;
+            *) mkdir -p "$dst_root"; rm -rf "${dst_root:?}/$name"; cp -rL "$src" "$dst_root/$name"; echo "Скилл $name → ~/.agents/skills (копия)" ;;
+        esac
+    done
+    # убрать только то, что ставили сами (по манифесту) и чего больше нет в источнике
+    if [ -f "$man" ]; then
+        while read -r name; do
+            [ -n "$name" ] && [ -z "${want[$name]:-}" ] && [ -d "$dst_root/$name" ] || continue
+            ((++n_stale))
+            case "$mode" in --check|--dry-run) ;; *) rm -rf "${dst_root:?}/$name"; echo "Скилл $name убран из ~/.agents/skills" ;; esac
+        done < "$man"
+    fi
+    if [ -z "$mode" ] && [ ${#want[@]} -gt 0 ]; then mkdir -p "$dst_root"; printf '%s\n' "${!want[@]}" | sort > "$man"; fi
+    [ "$n_stale" -eq 0 ] || stale+=("скиллы (~/.claude/skills, ~/.agents/skills): $n_stale")
+}
+
+if [ "$target" = "--global" ]; then
+    sync_skills
+    if [ "$mode" = "--check" ]; then [ ${#stale[@]} -eq 0 ] || { printf '%s\n' "${stale[@]}"; exit 1; }; fi
+    exit 0
+fi
+
+proj="$(cd "$target" && pwd)"
+
+# ---------- --init: заготовки проекта из templates/ ----------
+if [ "$mode" = "--init" ]; then
+    init_file() {   # init_file <шаблон> <путь в проекте>
+        local dst="$proj/$2"
+        [ -e "$dst" ] && { echo "Есть $2 — не трогаю"; return 0; }
+        mkdir -p "$(dirname "$dst")"
+        sed "s/<проект>/$(basename "$proj")/g" "$here/templates/$1" > "$dst"
+        echo "Создан $2"
+    }
+    init_file CLAUDE.md CLAUDE.md
+    init_file kodarules .kodarules
+    init_file harness.conf .claude/harness.conf
+    init_file settings.project.json .claude/settings.project.json
+    init_file TASK.index.md doc/agent/TASK.md
+    init_file MAP.md doc/agent/MAP.md
+    init_file LOCAL.md doc/agent/LOCAL.md
+    mode=''
+fi
+[ -f "$proj/.claude/harness.conf" ] || { echo "Нет $proj/.claude/harness.conf — подключить: $0 $proj --init" >&2; exit 1; }
+
+# ---------- .claude/settings.json ----------
+over="$proj/.claude/settings.project.json"; [ -f "$over" ] || over=/dev/null
+jq -s --arg h "$here" '
+    def m($a; $b):
+        if ($a|type) == "object" and ($b|type) == "object" then
+            reduce (($a + $b) | keys_unsorted[]) as $k ({};
+                .[$k] = (if ($a|has($k)) and ($b|has($k)) then m($a[$k]; $b[$k])
+                         elif ($b|has($k)) then $b[$k] else $a[$k] end))
+        elif ($a|type) == "array" and ($b|type) == "array" then $a + ($b - $a)
+        else $b end;
+    m(.[0]; (.[1] // {})) | walk(if type == "string" then gsub("@HARNESS@"; $h) else . end)' \
+    "$here/claude/settings.base.json" "$over" > "$tmp/settings.json"
+# сравнение settings.json — по смыслу (форматирование jq), остальные файлы — побайтно
+if [ -f "$proj/.claude/settings.json" ] && [ "$(jq -S . "$proj/.claude/settings.json" 2>/dev/null)" = "$(jq -S . "$tmp/settings.json")" ]; then
+    :
+else
+    put .claude/settings.json "$tmp/settings.json"
+fi
+
+# ---------- AGENTS.md ----------
+{
+    echo "<!-- $GEN. Источник: AGENTS.common.md, RULES.md, PROTOCOL.md обвязки. -->"
+    echo
+    subst "$here/AGENTS.common.md"; echo
+    subst "$here/RULES.md"; echo
+    subst "$here/PROTOCOL.md"
+} > "$tmp/AGENTS.md"
+put AGENTS.md "$tmp/AGENTS.md"
+
+# ---------- Claude: то, чего нет у других агентов ----------
+{
+    echo "<!-- $GEN. Источник: CLAUDE.common.md обвязки. -->"
+    echo
+    subst "$here/CLAUDE.common.md"
+} > "$tmp/CLAUDE.harness.md"
+put .claude/CLAUDE.harness.md "$tmp/CLAUDE.harness.md"
+
+# ---------- Copilot: правила проекта ----------
+if [ -f "$proj/.kodarules" ]; then
+    {
+        printf -- '---\napplyTo: "**"\ndescription: "Правила проекта (.kodarules)"\n---\n'
+        echo "<!-- $GEN. Источник: .kodarules проекта. -->"
+        echo
+        cat "$proj/.kodarules"
+    } > "$tmp/project.instructions.md"
+    put .github/instructions/project.instructions.md "$tmp/project.instructions.md"
+fi
+
+# ---------- KODA: .kodaignore из deny Read(./...) ----------
+{
+    echo "# $GEN. Источник: Read(...) в deny .claude/settings.json."
+    jq -r '.permissions.deny[]? | select(startswith("Read(./")) | sub("^Read\\(\\./"; "") | sub("\\)$"; "") | sub("/\\*\\*$"; "/")' \
+        "$tmp/settings.json" | sort -u
+} > "$tmp/kodaignore"
+put .kodaignore "$tmp/kodaignore"
+
+if [ "$mode" = "--check" ]; then
+    [ ${#stale[@]} -eq 0 ] || { printf '%s\n' "${stale[@]}"; exit 1; }
+    exit 0
+fi
+[ -n "$mode" ] && exit 0
+bash "$here/tests/guard-test.sh" "$proj" | tail -1

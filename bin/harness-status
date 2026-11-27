@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# harness-status — самопроверка обвязки для любого агента: подключён ли проект, свежа ли сборка, всё ли видят
+# Claude Code, Codex, Copilot и KODA (см. doc/AGENTS-MATRIX.md). Только читает. Первая строка — итог:
+#   harness: OK — <проект> ...            работать по правилам AGENTS.md
+#   harness: ПРОБЛЕМЫ — <проект> (N)      показать пользователю, предложить команды из списка
+# Запуск: bin/harness-status [каталог проекта | --all]    (без аргумента — текущий каталог)
+#   --all — все проекты с .claude/harness.conf в $HARNESS_PROJECTS (по умолчанию — каталог рядом с обвязкой)
+# Код выхода: 0 — OK, 1 — есть проблемы.
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")/.." && pwd)"
+apply="$here/bin/harness-apply"
+work="${HARNESS_PROJECTS:-$(dirname "$here")}"
+vscode_settings="$HOME/.config/Code/User/settings.json"
+
+# версии агентов, на которых проверена матрица (doc/agents.verified); новая версия — сверить матрицу заново
+verified() { sed -n "s/^$1=//p" "$here/doc/agents.verified" 2>/dev/null; }
+ext_version() { find "$HOME/.vscode/extensions" -maxdepth 1 -name "$1-*" 2>/dev/null \
+    | sed -E "s#.*/$1-([0-9][0-9.]*).*#\\1#" | sort -V | tail -1; }
+claude_version() { claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1; }
+
+# Проверки уровня машины — один раз на вызов
+machine_problems=()
+machine() {
+    local out v want
+    out="$("$apply" --global --check 2>&1)" || machine_problems+=("скиллы не разложены: $out → $apply --global")
+    while read -r l; do
+        machine_problems+=("битая ссылка скилла: $l → убрать или починить в ~/.claude/skills")
+    done < <(find "$HOME/.claude/skills" -maxdepth 1 -xtype l -printf '%f\n' 2>/dev/null)
+    if [ -f "$vscode_settings" ]; then
+        # JSONC: убрать комментарии и висячие запятые
+        local vs; vs="$(python3 -I -c 'import json,re,sys
+t=open(sys.argv[1],encoding="utf-8").read()
+t=re.sub(r"(\"(?:\\.|[^\"\\])*\")|//[^\n]*|/\*.*?\*/", lambda m: m.group(1) or "", t, flags=re.S)
+t=re.sub(r",(\s*[}\]])", r"\1", t)
+d=json.loads(t); print(d.get("chat.agent.enabled",True), d.get("chat.useClaudeHooks",False))' "$vscode_settings" 2>/dev/null)"
+        case "$vs" in
+            "True True") ;;
+            '') machine_problems+=("не прочитал настройки VS Code ($vscode_settings)") ;;
+            *) machine_problems+=("Copilot: нужны chat.agent.enabled=true и chat.useClaudeHooks=true в настройках VS Code (сейчас: $vs)") ;;
+        esac
+    fi
+    # агент установлен и обновился с момента сверки матрицы — сверить заново
+    for key in claude-code koda; do
+        case "$key" in
+            claude-code) v="$(claude_version)"; [ -n "$v" ] || v="$(ext_version anthropic.claude-code)" ;;
+            koda) v="$(ext_version koda.koda)" ;;
+        esac
+        want="$(verified "$key")"
+        [ -n "$v" ] && [ -n "$want" ] && [ "$v" != "$want" ] \
+            && machine_problems+=("$key обновился ($want → $v): сверить doc/AGENTS-MATRIX.md, затем обновить doc/agents.verified")
+    done
+}
+
+# Проверки проекта; печатает итог, код 1 — есть проблемы
+project() {
+    local proj="$1" name out p=()
+    name="$(basename "$proj")"
+    if [ ! -f "$proj/.claude/harness.conf" ]; then
+        echo "harness: НЕ ПОДКЛЮЧЁН — $name (нет .claude/harness.conf → $apply $proj --init)"
+        return 1
+    fi
+    out="$("$apply" "$proj" --check 2>&1)" || p+=("сборка устарела: $(echo $out) → $apply $proj")
+    [ -f "$proj/KODA.md" ] && p+=("KODA.md заслоняет AGENTS.md для KODA → перенести в doc/agent/PROJECT.md")
+    grep -qx '@AGENTS.md' "$proj/CLAUDE.md" 2>/dev/null || p+=("CLAUDE.md не подключает @AGENTS.md")
+    [ -f "$proj/doc/agent/TASK.md" ] || p+=("нет doc/agent/TASK.md (индекс задач) → шаблон templates/TASK.index.md")
+    p+=("${machine_problems[@]}")
+    if [ ${#p[@]} -eq 0 ]; then
+        echo "harness: OK — $name (сборка свежая, скиллов: $(find "$here/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l))"
+        return 0
+    fi
+    echo "harness: ПРОБЛЕМЫ — $name (${#p[@]})"
+    printf '  - %s\n' "${p[@]}"
+    return 1
+}
+
+machine
+if [ "${1:-}" = "--all" ]; then
+    rc=0
+    for c in "$work"/*/.claude/harness.conf; do
+        [ -f "$c" ] || continue
+        project "$(dirname "$(dirname "$c")")" || rc=1
+    done
+    exit $rc
+fi
+project "$(cd "${1:-$PWD}" && pwd)"

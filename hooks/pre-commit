@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# git pre-commit: проверка добавляемых строк на ПДн и секреты (bin/harness-scan.py).
+# Подключить в репозитории: ln -s <harness>/hooks/pre-commit .git/hooks/pre-commit
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+if ! git diff --cached -U0 --no-color | python3 -I "$here/bin/harness-scan.py"; then
+    echo "pre-commit: найдены ПДн/секреты (выше: файл и тип) — убрать из файла; синтетика тестов — в harness-scan.allow" >&2
+    exit 1
+fi

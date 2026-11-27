@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-harness</title>
+<meta name="description" content="Обвязка для ИИ-агентов-кодеров: протокол S0–S5, правила, скиллы, guard-хуки и самопроверка для Claude Code, Codex и Copilot">
+<style>
+:root{
+  --bg:#0f1218; --panel:#171b23; --line:#262c38; --text:#e6e9ef; --muted:#9aa3b2;
+  --accent:#7aa2ff; --accent2:#5fd1b5; --warn:#f0b85a;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:var(--sans)}
+.deck{height:100%;overflow:hidden;position:relative}
+section.slide{position:absolute;inset:0;display:none;flex-direction:column;justify-content:center;
+  padding:6vh 8vw;gap:2.4vh}
+section.slide.active{display:flex}
+h1{font-size:clamp(28px,5.2vw,64px);line-height:1.08;margin:0;letter-spacing:-.02em}
+h2{font-size:clamp(22px,3.4vw,42px);margin:0;letter-spacing:-.01em}
+p,li{font-size:clamp(15px,1.6vw,22px);line-height:1.5;color:var(--text)}
+.muted{color:var(--muted)}
+.kicker{font-family:var(--mono);color:var(--accent2);font-size:clamp(12px,1.1vw,15px);letter-spacing:.08em;text-transform:uppercase}
+ul{margin:0;padding-left:1.2em} li{margin:.35em 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1.6vw}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.4vw 1.6vw}
+.card h3{margin:0 0 .4em;font-size:clamp(15px,1.5vw,20px);color:var(--accent)}
+.card p{margin:0;font-size:clamp(13px,1.2vw,17px);color:var(--muted)}
+.shot{max-width:100%;max-height:62vh;border-radius:12px;border:1px solid var(--line);box-shadow:0 12px 40px #0008;align-self:center}
+.split{display:grid;grid-template-columns:1fr 1.3fr;gap:3vw;align-items:center}
+.flow{display:flex;flex-wrap:wrap;gap:.6vw;align-items:center;font-family:var(--mono);font-size:clamp(12px,1.2vw,16px)}
+.flow span{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.5em .8em}
+.flow b{color:var(--muted);font-weight:400}
+code{font-family:var(--mono);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.05em .35em;font-size:.9em}
+.big{font-size:clamp(36px,6vw,80px);font-weight:700;color:var(--accent2);line-height:1}
+a{color:var(--accent)}
+.footer{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-between;align-items:center;
+  padding:10px 18px;font-family:var(--mono);font-size:12px;color:var(--muted);z-index:2}
+.footer button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+.bar{position:fixed;left:0;top:0;height:3px;background:var(--accent);transition:width .2s;z-index:2}
+@media (max-width:760px){.split{grid-template-columns:1fr} section.slide{padding:5vh 16px 64px;justify-content:flex-start;overflow:auto}}
+@media print{
+  .footer,.bar{display:none}
+  .deck{height:auto;overflow:visible}
+  section.slide{position:relative;display:flex;height:100vh;page-break-after:always}
+}
+</style>
+</head>
+<body>
+<div class="bar" id="bar"></div>
+<main class="deck" id="deck">
+<!-- Слайды: каждый — <section class="slide">. Первый — титульный. -->
+<section class="slide">
+  <div class="kicker">agent-harness</div>
+  <h1>Обвязка для ИИ-агентов, которые пишут код</h1>
+  <p class="muted">Протокол работы по задаче, правила, скиллы, хуки и самопроверка — один источник для Claude Code, Codex, Copilot и других агентов.</p>
+  <div class="flow"><span>bash</span><span>jq</span><span>python3</span><b>·</b><span>AGENTS.md</span><span>SKILL.md</span><span>PreToolUse</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Проблема</div>
+  <h2>Агент без обвязки</h2>
+  <div class="grid">
+    <div class="card"><h3>Угадывает</h3><p>Не спросив симптом и ожидаемое, сразу правит. Чинит не то и не там.</p></div>
+    <div class="card"><h3>Ломает</h3><p>Читает <code>.env</code>, делает <code>push --force</code>, ходит на прод «посмотреть» — правила в тексте модель может забыть.</p></div>
+    <div class="card"><h3>Забывает</h3><p>После сжатия контекста или смены агента теряет, что уже проверено и что решено.</p></div>
+    <div class="card"><h3>У каждого агента своё</h3><p>CLAUDE.md, AGENTS.md, .github/instructions, свои форматы скиллов и хуков. Правила расходятся.</p></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Идея</div>
+  <h2>Содержание нейтрально, доставка — через адаптеры</h2>
+  <div class="flow">
+    <span>RULES.md · PROTOCOL.md · skills/ · hooks/</span><b>→</b><span>bin/harness-apply</span><b>→</b>
+    <span>AGENTS.md</span><span>CLAUDE.md + settings.json</span><span>.github/instructions</span><span>~/.agents/skills</span>
+  </div>
+  <ul>
+    <li>Правила и скиллы пишутся один раз, сборщик раскладывает их туда, где каждый агент ищет сам.</li>
+    <li>Запреты, которые нельзя доверить модели, исполняет код вне модели — хук. Нет хуков — правило и защита ОС/git.</li>
+    <li>Что агент получил обвязку, проверяет скрипт <code>harness-status</code>, а не модель.</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <div class="kicker">Протокол</div>
+  <h2>Цикл S0 → S5</h2>
+  <div class="flow">
+    <span>S0 старт</span><b>→</b><span>S1 план</span><b>→</b><span>S2 исследование</span><b>→</b><span>S3 правка</span><b>→</b><span>S4 закрытие шага</span><b>→</b><span>S5 закрытие задачи</span>
+  </div>
+  <div class="grid">
+    <div class="card"><h3>S0–S1</h3><p>Симптом, ожидаемое, слой. Пока не ясно, что лечим, — не править. План ≤ 5 шагов; одно «да» = разрешение на файлы плана.</p></div>
+    <div class="card"><h3>S3–S4</h3><p>Правка только в слое задачи. Проверка вживую, тесты, security-review для чувствительного. Запись шага: сделано, проверено, отброшено.</p></div>
+    <div class="card"><h3>Память на диске</h3><p><code>doc/agent/TASK.md</code> и карточка задачи. После сжатия контекста агент перечитывает их, а не восстанавливает по истории.</p></div>
+    <div class="card"><h3>S5</h3><p>Итог, хвосты в BACKLOG, перенос в <code>doc/done/</code> с починкой ссылок, разбор сессии в скиллы.</p></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Состав</div>
+  <h2>Скиллы и хуки</h2>
+  <div class="grid">
+    <div class="card"><h3>task-start</h3><p>Старт задачи: папка, недостающее собрать самому, план.</p></div>
+    <div class="card"><h3>step-close</h3><p>Проверка вживую, security-review, запись шага и решений.</p></div>
+    <div class="card"><h3>task-close</h3><p>Три исхода задачи, <code>task-move</code> чинит ссылки, знания — в скиллы.</p></div>
+    <div class="card"><h3>tdd</h3><p>Красный → зелёный → рефакторинг, характеризация легаси, журнал циклов.</p></div>
+    <div class="card"><h3>guard-secrets</h3><p>PreToolUse: блок секретов и опасных git-флагов для любого инструмента, включая Bash и MCP.</p></div>
+    <div class="card"><h3>guard-zones</h3><p>Зоны доверия по хосту: песочница, дев, прод, интернет — «спросить» там, где нужно.</p></div>
+    <div class="card"><h3>session-start</h3><p>Сводка в контекст: самопроверка, ветки, текущая задача.</p></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Защита</div>
+  <h2>Хук решает до вызова инструмента</h2>
+  <img class="shot" src="img/03-hooks.png" alt="Вывод демо: хуки блокируют чтение .env и push --force, просят подтверждения для прода и разрушающих команд">
+</section>
+
+<section class="slide">
+  <div class="kicker">Демо</div>
+  <h2>Пустой проект → обвязка за две команды</h2>
+  <img class="shot" src="img/01-install.png" alt="harness-status: не подключён; harness-apply --init и --global">
+  <p class="muted">Дальше <code>harness-status</code> → <code>harness: OK</code>, и хук SessionStart кладёт эту сводку в контекст агента.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">Проверки</div>
+  <h2>Сканер ПДн и секретов перед коммитом</h2>
+  <img class="shot" src="img/04-scanner.png" alt="Сканер находит email и ключ, pre-commit отклоняет коммит">
+  <p class="muted">Печатает только «файл: тип × N», без значений — секрет не попадает ни в лог, ни в контекст агента. Хуки и скрипты покрыты тестами (127 проверок + shellcheck) в CI и в чистом контейнере.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">На практике</div>
+  <h2>Что это дало</h2>
+  <ul>
+    <li>Несколько проектов и три агента работают по одним правилам; правка правила — в одном месте, сборка — одной командой.</li>
+    <li>Задачи переживают сжатие контекста и смену агента: состояние в файлах, а не в памяти модели.</li>
+    <li>Запреты на секреты и прод не зависят от того, «вспомнила» ли модель правило.</li>
+    <li>После обновления агента <code>harness-status</code> сам говорит, что сборку или матрицу пора сверить.</li>
+    <li>Опыт закрытых задач копится в скиллах, а не теряется вместе с сессией.</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <div class="kicker">Как поставить</div>
+  <h2>Три команды</h2>
+  <ul>
+    <li><code>git clone https://github.com/sandroauskas1987/agent-harness ~/agent-harness</code></li>
+    <li><code>~/agent-harness/bin/harness-apply ~/my-app --init</code> — заготовки и сборка файлов агентов</li>
+    <li><code>~/agent-harness/bin/harness-apply --global</code> — скиллы в <code>~/.claude/skills</code> и <code>~/.agents/skills</code></li>
+  </ul>
+  <p>Нужны <code>bash</code>, <code>jq</code>, <code>python3</code>. Проверка: <code>harness-status ~/my-app</code> → <code>harness: OK</code>.</p>
+  <p class="muted">Код и README: <a href="https://github.com/sandroauskas1987/agent-harness">github.com/sandroauskas1987/agent-harness</a></p>
+</section>
+
+</main>
+<div class="footer">
+  <span>github.com/sandroauskas1987/agent-harness</span>
+  <span><button id="prev" aria-label="Назад">←</button> <span id="num"></span> <button id="next" aria-label="Вперёд">→</button></span>
+</div>
+<script>
+(()=>{const s=[...document.querySelectorAll('section.slide')];let i=0;
+const show=n=>{i=Math.max(0,Math.min(s.length-1,n));s.forEach((e,k)=>e.classList.toggle('active',k===i));
+document.getElementById('num').textContent=(i+1)+' / '+s.length;
+document.getElementById('bar').style.width=((i+1)/s.length*100)+'%';history.replaceState(null,'','#'+(i+1));};
+document.addEventListener('keydown',e=>{if(['ArrowRight','PageDown',' '].includes(e.key)){e.preventDefault();show(i+1)}
+if(['ArrowLeft','PageUp'].includes(e.key)){e.preventDefault();show(i-1)}if(e.key==='Home')show(0);if(e.key==='End')show(s.length-1)});
+document.getElementById('next').onclick=()=>show(i+1);document.getElementById('prev').onclick=()=>show(i-1);
+let x0=null;document.addEventListener('touchstart',e=>x0=e.touches[0].clientX);
+document.addEventListener('touchend',e=>{if(x0===null)return;const d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>50)show(i+(d<0?1:-1));x0=null});
+show((parseInt(location.hash.slice(1))||1)-1);})();
+</script>
+</body>
+</html>

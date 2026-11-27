@@ -1,0 +1,2 @@
+IMAGE=alpine:latest
+CMD=apk add -q --no-cache bash jq python3 git shellcheck findutils coreutils diffutils grep sed >/dev/null && bash tests/run-all.sh && echo && echo '##### ДЕМО' && bash examples/demo.sh

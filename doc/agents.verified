@@ -1,0 +1,3 @@
+# Версии агентов, на которых сверена doc/AGENTS-MATRIX.md (harness-status сравнивает с установленными)
+claude-code=2.1.326
+koda=0.9.8

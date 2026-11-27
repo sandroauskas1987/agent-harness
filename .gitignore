@@ -1,0 +1,15 @@
+# секреты и локальное
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# служебное
+__pycache__/
+*.pyc
+*.prev
+*.bak*
+*.log
+node_modules/
+.vscode/
+*.code-workspace

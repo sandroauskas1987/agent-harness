@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""task-move — перенос папки задачи doc/<TICKET> ↔ doc/done/<TICKET> с починкой ссылок.
+
+    task-move <project_dir> <TICKET> done      # закрыта: doc/<T> → doc/done/<T>
+    task-move <project_dir> <TICKET> reopen    # переоткрыта: doc/done/<T> → doc/<T>
+    task-move <project_dir> <TICKET> done --dry-run
+
+Чинит в *.md проекта (doc/**) и скиллов обвязки (skills/**):
+  - markdown-ссылки `](../<T>/…)` ↔ `](../done/<T>/…)` (из doc/agent и активных папок),
+  - ссылки внутри перенесённой папки на соседей (`../X` ↔ `../../X`, `../done/X` ↔ `../X`),
+  - текстовые пути `doc/<T>/` ↔ `doc/done/<T>/`.
+Индекс doc/agent/TASK.md (разделы) правит агент — текст строк разный. В конце — оставшиеся ссылки для проверки.
+Запуск: python3 -I task-move … (скрипт не импортирует ничего из каталога проекта).
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+# скиллы обвязки (рядом с этим скриптом); TASK_MOVE_SKILLS — для теста на копии
+COMMON_SKILLS = Path(os.environ.get('TASK_MOVE_SKILLS', Path(__file__).resolve().parent.parent))
+
+
+def die(msg):
+    print(f'task-move: {msg}', file=sys.stderr)
+    sys.exit(1)
+
+
+def md_files(root):
+    return [p for p in root.rglob('*.md') if p.is_file() and not p.is_symlink()]
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != '--dry-run']
+    dry = '--dry-run' in sys.argv
+    if len(args) != 3 or args[2] not in ('done', 'reopen'):
+        die('использование: task-move <project_dir> <TICKET> done|reopen [--dry-run]')
+    project, ticket, mode = Path(args[0]).resolve(), args[1], args[2]
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', ticket) or ticket in ('done', 'agent'):
+        die(f'недопустимое имя задачи: {ticket}')
+    doc = project / 'doc'
+    done = doc / 'done'
+    active_dir, done_dir = doc / ticket, done / ticket
+    src, dst = (active_dir, done_dir) if mode == 'done' else (done_dir, active_dir)
+    if not src.is_dir():
+        die(f'нет {src}')
+    if dst.exists():
+        die(f'уже есть {dst}')
+
+    t = re.escape(ticket)
+    changes = []
+
+    def rewrite(path, fn):
+        text = path.read_text(encoding='utf-8')
+        new = fn(text)
+        if new != text:
+            changes.append(path)
+            if not dry:
+                path.write_text(new, encoding='utf-8')
+
+    # 1. Ссылки снаружи на задачу (до переноса — пути ещё старые)
+    for p in md_files(doc):
+        if src in p.parents:
+            continue
+        in_done = done in p.parents
+        def fix_outer(text, in_done=in_done):
+            if mode == 'done':
+                # из doc/agent и активных папок: ../T/ → ../done/T/; из done/ — ../../T/ → ../T/
+                if in_done:
+                    return re.sub(rf'\]\(\.\./\.\./{t}(/|\))', rf'](../{ticket}\1', text)
+                return re.sub(rf'\]\(\.\./{t}(/|\))', rf'](../done/{ticket}\1', text)
+            if in_done:
+                return re.sub(rf'\]\(\.\./{t}(/|\))', rf'](../../{ticket}\1', text)
+            return re.sub(rf'\]\(\.\./done/{t}(/|\))', rf'](../{ticket}\1', text)
+        rewrite(p, fix_outer)
+
+    # 2. Ссылки изнутри перенесённой папки на соседей
+    def fix_inner(text):
+        def repl(m):
+            prefix, name, rest = m.group(1), m.group(2), m.group(3)
+            if mode == 'done':
+                if prefix == '../done/':
+                    return f']({"../"}{name}{rest}'           # был сосед в done → теперь рядом
+                if prefix == '../' and name not in ('done',) and not (done / name).exists():
+                    return f'](../../{name}{rest}'             # активный сосед / agent → на уровень выше
+                return m.group(0)
+            if prefix == '../../':
+                return f'](../{name}{rest}'                    # активный сосед / agent → рядом
+            if prefix == '../' and (done / name).exists():
+                return f'](../done/{name}{rest}'               # сосед в done
+            return m.group(0)
+        return re.sub(r'\]\((\.\./done/|\.\./\.\./|\.\./)([^/)\s]+)([/)])', repl, text)
+    for p in md_files(src):
+        rewrite(p, fix_inner)
+
+    # 3. Текстовые пути doc/T/ во всех md проекта и общих скиллов
+    old_txt, new_txt = (f'doc/{ticket}/', f'doc/done/{ticket}/') if mode == 'done' else (f'doc/done/{ticket}/', f'doc/{ticket}/')
+    # (история шагов внутри самой папки задачи не переписывается)
+    for p in set(md_files(doc)) | set(md_files(COMMON_SKILLS)):
+        if src in p.parents:
+            continue
+        def fix_txt(text):
+            if mode == 'done':
+                return re.sub(rf'(?<!\w)doc/{t}/', new_txt, text)
+            return text.replace(old_txt, new_txt)
+        rewrite(p, fix_txt)
+
+    if not dry:
+        dst.parent.mkdir(exist_ok=True)
+        src.rename(dst)
+
+    print(f'{"[dry-run] " if dry else ""}{src.relative_to(project)} → {dst.relative_to(project)}')
+    for p in sorted(set(changes)):
+        print(f'  ссылки: {p}')
+
+    # 4. Что ещё упоминает задачу — показать для ручной проверки (индекс и т.п.)
+    final = dst if not dry else src
+    pat = re.compile(rf'{t}')
+    for p in sorted(set(md_files(doc)) | set(md_files(COMMON_SKILLS))):
+        if final in p.parents:
+            continue
+        for i, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
+            if pat.search(line) and ('](' in line or 'doc/' in line):
+                print(f'  проверить: {p}:{i}: {line.strip()[:160]}')
+
+
+if __name__ == '__main__':
+    main()
